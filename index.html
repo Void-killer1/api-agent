@@ -262,10 +262,10 @@
                     <input type="checkbox" id="cors-toggle" class="sr-only peer" checked>
                     <div class="w-11 h-6 bg-bgMain border border-borderMain peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-bgMain after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-textMuted after:border-borderMain after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-accent peer-checked:after:bg-bgMain"></div>
                     <span class="ml-3 text-xs font-semibold text-textMuted uppercase tracking-widest flex items-center gap-2">
-                        <i class="fas fa-shield-alt"></i> CORS Bypass (Proxy)
+                        <i class="fas fa-shield-alt"></i> CORS Bypass (Cascade Proxy)
                     </span>
                 </label>
-                <span class="text-[10px] text-textMuted opacity-60 border-l border-borderMain pl-3 hidden sm:inline-block">Tarayıcı engellemelerini (Failed to fetch) aşmak için açık tutun. Gelişmiş proxy devrede.</span>
+                <span class="text-[10px] text-textMuted opacity-60 border-l border-borderMain pl-3 hidden sm:inline-block">Gelişmiş 3 Katmanlı Şelale Proxy Sistemi devrede.</span>
             </div>
             
             <div id="url-list" class="flex flex-wrap gap-2 mb-6 min-h-[40px] items-center">
@@ -484,7 +484,7 @@
             });
         }
 
-        // Fetch Logic (Concurrent Multiple APIs with Advanced CORS Bypass)
+        // Cascade Proxy Fetch Logic
         async function fetchAllData(isContinuousCall = false) {
             if (apiUrls.size === 0) {
                 if (!isContinuousCall) showError("Lütfen önce listeye en az bir API URL'si ekleyin.");
@@ -498,49 +498,54 @@
                 hideError();
             }
 
-            // Headers to mimic a real environment as much as browser allows
             const requestOptions = {
                 method: 'GET',
                 headers: {
-                    'Accept': 'application/json, text/plain, */*',
-                    'Cache-Control': 'no-cache',
-                    'Pragma': 'no-cache'
+                    'Accept': 'application/json, text/plain, */*'
                 }
             };
 
             try {
-                const fetchPromises = Array.from(apiUrls).map(url => {
-                    // Advanced CORS Bypass Logic
-                    let targetUrl = url;
-                    if (corsToggle.checked) {
-                        // corsproxy.io acts as a direct transparent proxy which handles UA headers better internally
-                        targetUrl = `https://corsproxy.io/?${encodeURIComponent(url)}`;
-                    }
-
-                    return fetch(targetUrl, requestOptions).then(async res => {
-                        if (!res.ok) {
-                            // Try fallback proxy if primary fails
-                            if (corsToggle.checked) {
-                                const fallbackUrl = `https://api.codetabs.com/v1/proxy?quest=${url}`;
-                                const fallbackRes = await fetch(fallbackUrl, requestOptions);
-                                if (!fallbackRes.ok) throw new Error(`${url} -> HTTP ${fallbackRes.status}`);
-                                return fallbackRes.json();
+                const fetchPromises = Array.from(apiUrls).map(async url => {
+                    const useBypass = corsToggle.checked;
+                    
+                    try {
+                        if (!useBypass) {
+                            const res = await fetch(url, requestOptions);
+                            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                            return await res.json();
+                        } else {
+                            // Çok Katmanlı Proxy Şelalesi (Cascade)
+                            const proxies = [
+                                `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
+                                `https://corsproxy.io/?${encodeURIComponent(url)}`,
+                                `https://thingproxy.freeboard.io/fetch/${url}`
+                            ];
+                            
+                            let lastErr = null;
+                            for (let proxyUrl of proxies) {
+                                try {
+                                    const res = await fetch(proxyUrl, requestOptions);
+                                    if (res.ok) return await res.json();
+                                } catch (e) {
+                                    lastErr = e;
+                                }
                             }
-                            throw new Error(`${url} -> HTTP ${res.status}`);
+                            throw new Error("Tüm proxy denemeleri reddedildi. (" + (lastErr ? lastErr.message : "Bilinmeyen Hata") + ")");
                         }
-                        return res.json();
-                    }).catch(err => ({ error: true, message: err.message, url, bypassed: corsToggle.checked }))
+                    } catch (err) {
+                        return { error: true, message: err.message, url: url, bypassed: useBypass };
+                    }
                 });
 
                 const results = await Promise.all(fetchPromises);
                 
-                // If it's a completely new manual search, reset everything
                 if (!isContinuousCall && !isContinuousMode) {
                     seenUrls.clear();
                     extractedData = { photos: [], videos: [], files: [] };
                     currentJsonData = results;
                 } else if (isContinuousCall) {
-                    currentJsonData = results; // Update JSON view with latest batch
+                    currentJsonData = results;
                 }
 
                 processData(results);
@@ -549,7 +554,7 @@
                 contentArea.classList.add('flex');
             } catch (err) {
                 if (!isContinuousCall) {
-                    showError(`Veri çekme hatası: ${err.message}`);
+                    showError(`Kritik İşlem Hatası: ${err.message}`);
                 }
             } finally {
                 if (!isContinuousCall) {
@@ -564,7 +569,6 @@
             fetchAllData();
         });
 
-        // Continuous Fetch Logic
         function stopContinuous() {
             isContinuousMode = false;
             clearInterval(continuousInterval);
@@ -589,7 +593,7 @@
                 extractedData = { photos: [], videos: [], files: [] };
 
                 fetchAllData(true);
-                continuousInterval = setInterval(() => fetchAllData(true), 3000); // Poll every 3 seconds
+                continuousInterval = setInterval(() => fetchAllData(true), 3000);
             }
         });
 
@@ -603,15 +607,16 @@
             errorMessage.classList.remove('flex');
         }
 
-        // Data Processing & Extraction
         function processData(dataArray) {
-            const urlRegex = /https?:\/\/[^\s"']+?/g;
+            // Düzeltildi: Açgözlü (greedy) arama regex'i. Uzantıyı kırpmaz.
+            const urlRegex = /https?:\/\/[^\s"'\\]+/g;
             const dataString = JSON.stringify(dataArray); 
             
             const rawUrls = dataString.match(urlRegex) || [];
-            // Clean up backslashes and ignore the proxy API base urls if caught
+            
+            // Proxy kök linklerini ayıklıyoruz
             const uniqueUrls = [...new Set(rawUrls.map(u => u.replace(/\\/g, '')))]
-                .filter(u => !u.includes('corsproxy.io') && !u.includes('api.codetabs.com'));
+                .filter(u => !u.includes('allorigins.win') && !u.includes('corsproxy.io') && !u.includes('thingproxy'));
 
             let newDataAdded = false;
 
@@ -623,17 +628,14 @@
                 
                 const lowerUrl = url.toLowerCase();
                 
-                // Photo and GIF check
                 if (lowerUrl.match(/\.(jpeg|jpg|gif|png|webp|svg)(\?.*)?$/)) {
                     extractedData.photos.unshift(url);
                 } 
-                // Video check
                 else if (lowerUrl.match(/\.(mp4|webm|ogg|mov|avi)(\?.*)?$/)) {
                     extractedData.videos.unshift(url);
                 } 
-                // Treat rest as files (exclude purely structural urls without paths)
                 else {
-                    if(url.split('/').length > 3 && !url.includes('api.nekosapi.com/v4/images/random')) {
+                    if(url.split('/').length > 3) {
                         extractedData.files.unshift(url);
                     }
                 }
@@ -645,15 +647,12 @@
         }
 
         function renderData() {
-            // Render JSON
             jsonDisplay.textContent = JSON.stringify(currentJsonData, null, 2);
 
-            // Update Counts with animation class if changed
             updateCount(countPhotos, extractedData.photos.length);
             updateCount(countVideos, extractedData.videos.length);
             updateCount(countFiles, extractedData.files.length);
 
-            // Render Photos
             photosGrid.innerHTML = extractedData.photos.map((url, index) => {
                 const isGif = url.toLowerCase().includes('.gif');
                 const badge = isGif ? 'GIF' : (url.toLowerCase().includes('.webp') ? 'WEBP' : 'IMG');
@@ -676,7 +675,6 @@
                 </div>
             `}).join('') || '<div class="col-span-full py-12 text-center text-textMuted flex flex-col items-center"><i class="fas fa-image text-4xl mb-3 opacity-20"></i><p>Görsel bulunamadı.</p></div>';
 
-            // Render Videos
             videosGrid.innerHTML = extractedData.videos.map((url, index) => {
                 const delay = index < 5 ? `style="animation-delay: ${index * 0.1}s"` : '';
                 return `
@@ -699,7 +697,6 @@
                 </div>
             `}).join('') || '<div class="col-span-full py-12 text-center text-textMuted flex flex-col items-center"><i class="fas fa-film text-4xl mb-3 opacity-20"></i><p>Video bulunamadı.</p></div>';
 
-            // Render Files
             filesList.innerHTML = extractedData.files.map((url, index) => {
                 const fileName = url.split('/').pop() || url;
                 const vtUrl = `https://www.virustotal.com/gui/search/${encodeURIComponent(url)}`;
@@ -735,13 +732,12 @@
             if (element.innerText != newValue) {
                 element.innerText = newValue;
                 element.classList.remove('text-accent');
-                void element.offsetWidth; // trigger reflow
+                void element.offsetWidth; 
                 element.classList.add('text-accent', 'transition-colors', 'duration-300');
                 setTimeout(() => element.classList.remove('text-accent'), 1000);
             }
         }
 
-        // JSON Download Logic
         document.getElementById('download-json').addEventListener('click', () => {
             if (!currentJsonData || currentJsonData.length === 0) return;
             const dataStr = JSON.stringify(currentJsonData, null, 2);
